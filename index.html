@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>底片顆粒合成 Film Grain Synthesis</title>
+<style>
+:root{--bg:#14100c;--card:#211a13;--card2:#2a2117;--ink:#f7efe3;--mut:#bda98e;--acc:#e8a33d;--acc2:#d95f43;--line:#403322}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:radial-gradient(1000px 520px at 85% -10%,#3a2a16,var(--bg));color:var(--ink)}
+header{padding:22px 18px 8px;max-width:1180px;margin:auto}
+h1{margin:0;font-size:clamp(24px,5vw,40px)}h1 span{color:var(--acc)}
+.sub{color:var(--mut);line-height:1.65;max-width:860px}
+main{max-width:1180px;margin:auto;padding:12px 18px 28px;display:grid;grid-template-columns:1fr;gap:16px}
+@media(min-width:920px){main{grid-template-columns:320px 1fr}}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 12px 32px rgba(0,0,0,.4)}
+.card h2{margin:0 0 12px;font-size:17px}
+label{display:block;font-size:13px;color:var(--mut);margin:13px 0 5px}label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}
+select,button{width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);background:#1a140e;color:var(--ink);font-size:14px}
+button{cursor:pointer}button:hover{border-color:var(--acc)}button.primary{background:var(--acc);color:#2a1802;font-weight:700;border-color:var(--acc)}
+.btnrow{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.views{display:grid;grid-template-columns:1fr;gap:14px}@media(min-width:680px){.views{grid-template-columns:1fr 1fr}.views .wide{grid-column:1/-1}}
+figure{margin:0}figcaption{font-size:13px;color:var(--mut);margin:0 0 6px;display:flex;justify-content:space-between}
+canvas{width:100%;height:auto;display:block;border-radius:12px;border:1px solid var(--line);background:#000}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:14px}
+.stat{background:#1a140e;border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}
+.stat b{display:block;font-size:17px;color:var(--acc);font-variant-numeric:tabular-nums}.stat span{font-size:11px;color:var(--mut)}
+.note{font-size:13px;color:var(--mut);line-height:1.7}.note code{color:var(--acc)}
+footer{max-width:1180px;margin:auto;padding:0 18px 30px;color:var(--mut);font-size:12.5px;line-height:1.7}
+</style>
+</head>
+<body>
+<header>
+<h1>底片顆粒合成 <span>Film Grain Synthesis</span></h1>
+<p class="sub">不是均勻雜訊：先以乳劑特性曲線（H&amp;D curve）把線性曝光映射成帶趾部與肩部的 S 形響應，再依曝光層級決定顆粒強度——陰影與中間調顆粒最粗、高光最細——顆粒大小由模糊的隨機銀鹽團簇決定，高光周圍另加紅色光暈（halation）。</p>
+</header>
+<main>
+<section class="card">
+<h2>🎛️ 底片與沖洗</h2>
+<label>底片種類（預設）</label>
+<select id="stockSel">
+<option value="iso100">🎞️ ISO 100 細顆粒日光片</option>
+<option value="iso400" selected>🎞️ ISO 400 通用彩色負片</option>
+<option value="iso3200">🌙 ISO 3200 高感粗顆粒</option>
+<option value="bw">⬛ 黑白片（銀鹽顆粒）</option>
+</select>
+<label>曝光補償 EV <b id="vEv">0.0</b></label>
+<input type="range" id="ev" min="-2" max="2" step="0.1" value="0">
+<label>乳劑對比 γ（曲線斜率） <b id="vGamma">1.00</b></label>
+<input type="range" id="gamma" min="0.4" max="2.2" step="0.01" value="1">
+<label>顆粒強度 <b id="vGrain">1.00</b></label>
+<input type="range" id="grain" min="0" max="2.5" step="0.01" value="1">
+<label>顆粒大小（銀鹽團簇 px） <b id="vSize">1</b></label>
+<input type="range" id="gsize" min="0" max="3" step="1" value="1">
+<label>光暈 halation <b id="vHal">0.55</b></label>
+<input type="range" id="hal" min="0" max="1.5" step="0.01" value="0.55">
+<div class="btnrow">
+<button id="animBtn">▶ 顆粒動畫</button>
+<button id="seedBtn">🎲 換一格底片</button>
+</div>
+<button class="primary" id="compareBtn" style="margin-top:8px">👁️ 按住比較：數位原圖</button>
+<div class="stats">
+<div class="stat"><b id="stShadow">–</b><span>陰影 σ</span></div>
+<div class="stat"><b id="stMid">–</b><span>中間調 σ</span></div>
+<div class="stat"><b id="stHigh">–</b><span>高光 σ</span></div>
+</div>
+<p class="note">顆粒模型：<code>σ(L)=σ₀·(0.22+0.78·exp(−(L−0.30)²/2·0.26²))</code>，L 為響應後亮度——峰值落在陰影／中間調、高光趨近最小。底部的灰階測試條可以直接看出各階的顆粒粗細差異。</p>
+</section>
+<section class="card">
+<h2>🖼️ 沖洗結果</h2>
+<div class="views">
+<figure class="wide"><figcaption><span id="mainCap">底片合成（響應曲線＋顆粒＋光暈）</span><span>320×240</span></figcaption><canvas id="cvMain" width="320" height="240"></canvas></figure>
+<figure><figcaption><span>數位原圖（線性曝光）</span></figcaption><canvas id="cvSrc" width="320" height="240"></canvas></figure>
+<figure><figcaption><span>乳劑特性曲線與 σ(L)</span></figcaption><canvas id="cvCurve" width="320" height="240"></canvas></figure>
+</div>
+<p class="note">場景為程序化生成的黃昏山景＋太陽＋前景剪影，底部附 10 階灰階條。注意太陽與亮部邊緣的紅色光暈——光線穿過乳劑、在片基背面反射回來所致，數位感光元件沒有這個現象。</p>
+</section>
+</main>
+<footer>免責聲明：非營利教育用途，教學示意，合成示範影像。本頁場景由程式即時生成；顆粒與光暈為教學級近似模型，不代表任何特定底片的實測特性。</footer>
+<script>
+(function(){
+"use strict";
+var W=320,H=240;
+var state={ev:0,gamma:1,grain:1,gsize:1,halation:0.55,stock:"iso400",bw:false,seed:7,anim:false,compare:false,last:null};
+var STOCKS={
+  iso100:{grain:0.45,gsize:0,gamma:1.05,halation:0.35,bw:false},
+  iso400:{grain:1.0,gsize:1,gamma:1.0,halation:0.55,bw:false},
+  iso3200:{grain:2.1,gsize:2,gamma:0.85,halation:0.8,bw:false},
+  bw:{grain:1.35,gsize:1,gamma:1.25,halation:0.25,bw:true}
+};
+function clamp(x,a,b){return x<a?a:(x>b?b:x);}
+function mulberry(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;var t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+/* ---------- emulsion response (H&D characteristic curve) ---------- */
+function responseCurve(x,gamma){
+  // x: linear exposure 0..1 (values >1 allowed, shoulder compresses)
+  // toe, straight line, shoulder
+  var g=gamma==null?state.gamma:gamma;
+  var e=Math.max(0,x);
+  // Hill-form characteristic curve: derivative -> 0 at black (toe),
+  // steepest in the midtones (straight-line section, slope ~ gamma),
+  // compressing again in the highlights (shoulder).
+  var n=0.8+1.5*g, m=0.45;
+  var en=Math.pow(e,n), mn=Math.pow(m,n);
+  var y=en/(en+mn);
+  var y1=1/(1+mn);                           // value at exposure 1
+  return clamp(y/y1,0,1.08);
+}
+function grainSigma(lum,base){
+  // grain strongest in shadows / lower midtones, weakest in highlights
+  var b=base==null?0.055*state.grain:base;
+  var d=(clamp(lum,0,1)-0.30)/0.26;
+  return b*(0.22+0.78*Math.exp(-0.5*d*d));
+}
+/* ---------- grain field: gaussian noise blurred into silver clumps ---------- */
+function gaussianField(w,h,seed){
+  var rnd=mulberry(seed),out=new Float32Array(w*h);
+  for(var i=0;i<w*h;i+=2){
+    var u1=Math.max(1e-9,rnd()),u2=rnd();
+    var mag=Math.sqrt(-2*Math.log(u1));
+    out[i]=mag*Math.cos(2*Math.PI*u2);
+    if(i+1<w*h)out[i+1]=mag*Math.sin(2*Math.PI*u2);
+  }
+  return out;
+}
+function boxBlur(src,w,h,radius){
+  if(radius<=0)return src;
+  var tmp=new Float32Array(w*h),out=new Float32Array(w*h),x,y,k;
+  for(y=0;y<h;y++)for(x=0;x<w;x++){
+    var s=0,n=0;
+    for(k=-radius;k<=radius;k++){var xx=clamp(x+k,0,w-1);s+=src[y*w+xx];n++;}
+    tmp[y*w+x]=s/n;
+  }
+  for(y=0;y<h;y++)for(x=0;x<w;x++){
+    var s2=0,n2=0;
+    for(k=-radius;k<=radius;k++){var yy=clamp(y+k,0,h-1);s2+=tmp[yy*w+x];n2++;}
+    out[y*w+x]=s2/n2;
+  }
+  // renormalise variance lost to blurring (approx: kernel area factor)
+  var gain=(2*radius+1);
+  for(var i=0;i<w*h;i++)out[i]*=gain*0.82;
+  return out;
+}
+function applyGrain(rgba,w,h,opts){
+  opts=opts||{};
+  var amount=opts.grain==null?state.grain:opts.grain;
+  var size=opts.gsize==null?state.gsize:opts.gsize;
+  var bw=opts.bw==null?state.bw:opts.bw;
+  var seed=opts.seed==null?state.seed:opts.seed;
+  var base=0.055*amount;
+  var lumField=boxBlur(gaussianField(w,h,seed),w,h,size);
+  var chromaR=boxBlur(gaussianField(w,h,seed+101),w,h,size);
+  var chromaB=boxBlur(gaussianField(w,h,seed+202),w,h,size);
+  var out=new Uint8ClampedArray(rgba.length);
+  for(var i=0;i<w*h;i++){
+    var o=i*4;
+    var lum=(0.2126*rgba[o]+0.7152*rgba[o+1]+0.0722*rgba[o+2])/255;
+    var sigma=grainSigma(lum,base)*255;
+    var n=lumField[i]*sigma;
+    if(bw){
+      var v=lum*255+n;
+      out[o]=v;out[o+1]=v;out[o+2]=v;
+    }else{
+      // mostly luminance grain + weaker correlated chroma grain
+      out[o]=rgba[o]+n+chromaR[i]*sigma*0.35;
+      out[o+1]=rgba[o+1]+n;
+      out[o+2]=rgba[o+2]+n+chromaB[i]*sigma*0.35;
+    }
+    out[o+3]=255;
+  }
+  return out;
+}
+/* ---------- halation: red bloom bleeding from highlights ---------- */
+function applyHalation(rgba,w,h,strength){
+  var s=strength==null?state.halation:strength;
+  if(s<=0)return new Uint8ClampedArray(rgba);
+  var mask=new Float32Array(w*h);
+  for(var i=0;i<w*h;i++){
+    var o=i*4,lum=(0.2126*rgba[o]+0.7152*rgba[o+1]+0.0722*rgba[o+2])/255;
+    mask[i]=Math.pow(clamp((lum-0.72)/0.28,0,1),1.6);
+  }
+  var glow=boxBlur(mask,w,h,5);
+  glow=boxBlur(glow,w,h,5);
+  // boxBlur renormalises for noise; undo that gain for a smooth mask
+  var undo=1/Math.pow(11*0.82,2);
+  var out=new Uint8ClampedArray(rgba);
+  for(var j=0;j<w*h;j++){
+    var p=j*4,g=clamp(glow[j]*undo,0,1)*s;
+    out[p]=rgba[p]+g*170;        // red-dominant bloom
+    out[p+1]=rgba[p+1]+g*52;
+    out[p+2]=rgba[p+2]+g*18;
+  }
+  return out;
+}
+/* ---------- procedural scene (linear exposure values) ---------- */
+function generateScene(w,h){
+  w=w||W;h=h||H;
+  var data=new Float32Array(w*h*3); // linear RGB 0..~1.6
+  var rnd=mulberry(31),stars=[];
+  for(var i=0;i<90;i++)stars.push([rnd()*w,rnd()*h*0.4]);
+  for(var y=0;y<h;y++)for(var x=0;x<w;x++){
+    var idx=(y*w+x)*3,r,g,b;
+    var stripY=h-22;
+    if(y>=stripY){ // 10-step gray wedge for inspecting grain vs level
+      var step=Math.floor(x/w*10);
+      var v=Math.pow(step/9,1.6)*1.05;
+      r=v;g=v;b=v;
+    }else{
+      var t=y/(stripY);
+      r=0.95-0.55*t;g=0.55-0.28*t;b=0.42+0.18*t;      // dusk sky
+      var sd=Math.sqrt(Math.pow(x-w*0.70,2)+Math.pow(y-h*0.30,2));
+      if(sd<24){r=1.6;g=1.25;b=0.8;}                   // sun (overexposed)
+      else if(sd<40){var halo=1-(sd-24)/16;r+=0.35*halo;g+=0.18*halo;}
+      var ridge=h*0.55+Math.sin(x*0.02)*15+Math.sin(x*0.006+2)*20;
+      if(y>ridge){var m=clamp((y-ridge)/(h*0.3),0,1);r=0.30-0.16*m;g=0.22-0.10*m;b=0.34-0.14*m;}
+      var ridge2=h*0.74+Math.sin(x*0.028+5)*9;
+      if(y>ridge2){r=0.10;g=0.09;b=0.13;}
+      // foreground silhouette: pine trees
+      for(var tree=0;tree<5;tree++){
+        var tx=w*(0.08+tree*0.2),th=h*(0.16+0.05*Math.sin(tree*3.1));
+        var ty0=stripY-th;
+        if(y>ty0&&y<stripY){
+          var half=(y-ty0)/th*w*0.035+1;
+          if(Math.abs(x-tx)<half){r=0.035;g=0.05;b=0.04;}
+        }
+      }
+      // lake reflection band
+      if(y>h*0.68&&y<h*0.74&&x>w*0.45){r+=0.20;g+=0.10;b+=0.05;}
+    }
+    data[idx]=r;data[idx+1]=g;data[idx+2]=b;
+  }
+  for(var s=0;s<stars.length;s++){
+    var si=(Math.floor(stars[s][1])*w+Math.floor(stars[s][0]))*3;
+    data[si]=0.9;data[si+1]=0.92;data[si+2]=1.0;
+  }
+  return {linear:data,width:w,height:h};
+}
+function develop(scene,opts){
+  opts=opts||{};
+  var ev=opts.ev==null?state.ev:opts.ev;
+  var gamma=opts.gamma==null?state.gamma:opts.gamma;
+  var exposure=Math.pow(2,ev);
+  var w=scene.width,h=scene.height;
+  var rgba=new Uint8ClampedArray(w*h*4);
+  for(var i=0;i<w*h;i++){
+    var li=i*3,o=i*4;
+    rgba[o]=responseCurve(scene.linear[li]*exposure,gamma)*255;
+    rgba[o+1]=responseCurve(scene.linear[li+1]*exposure,gamma)*255;
+    rgba[o+2]=responseCurve(scene.linear[li+2]*exposure,gamma)*255;
+    rgba[o+3]=255;
+  }
+  var withHal=applyHalation(rgba,w,h,opts.halation);
+  return applyGrain(withHal,w,h,opts);
+}
+function digitalPreview(scene){
+  var w=scene.width,h=scene.height,rgba=new Uint8ClampedArray(w*h*4);
+  for(var i=0;i<w*h;i++){
+    var li=i*3,o=i*4;
+    rgba[o]=clamp(Math.pow(clamp(scene.linear[li],0,1),1/2.2),0,1)*255;
+    rgba[o+1]=clamp(Math.pow(clamp(scene.linear[li+1],0,1),1/2.2),0,1)*255;
+    rgba[o+2]=clamp(Math.pow(clamp(scene.linear[li+2],0,1),1/2.2),0,1)*255;
+    rgba[o+3]=255;
+  }
+  return rgba;
+}
+/* ---------- UI ---------- */
+function $(id){return document.getElementById(id);}
+function draw(canvas,data,w,h){
+  if(!canvas)return;var ctx=null;try{ctx=canvas.getContext("2d");}catch(e){}
+  if(!ctx||typeof ImageData==="undefined")return;
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(data),w,h),0,0);
+}
+function drawCurve(){
+  var canvas=$("cvCurve");if(!canvas)return;
+  var ctx=null;try{ctx=canvas.getContext("2d");}catch(e){}
+  if(!ctx||typeof ctx.beginPath!=="function")return;
+  var w=canvas.width,h=canvas.height,pad=30;
+  ctx.fillStyle="#1a140e";ctx.fillRect(0,0,w,h);
+  ctx.strokeStyle="#403322";ctx.lineWidth=1;
+  for(var gi=0;gi<=4;gi++){
+    var gx=pad+(w-2*pad)*gi/4,gy=pad+(h-2*pad)*gi/4;
+    ctx.beginPath();ctx.moveTo(gx,pad);ctx.lineTo(gx,h-pad);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(pad,gy);ctx.lineTo(w-pad,gy);ctx.stroke();
+  }
+  ctx.strokeStyle="#6b5836";ctx.setLineDash([4,4]);
+  ctx.beginPath();ctx.moveTo(pad,h-pad);ctx.lineTo(w-pad,pad);ctx.stroke();
+  ctx.setLineDash([]);
+  // response curve
+  ctx.strokeStyle="#e8a33d";ctx.lineWidth=2.5;ctx.beginPath();
+  for(var i=0;i<=100;i++){
+    var x=i/100,y=responseCurve(x,state.gamma);
+    var px=pad+(w-2*pad)*x,py=h-pad-(h-2*pad)*clamp(y,0,1);
+    if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);
+  }
+  ctx.stroke();
+  // sigma curve (normalised)
+  ctx.strokeStyle="#d95f43";ctx.lineWidth=2;ctx.beginPath();
+  var maxS=grainSigma(0.3,0.055*state.grain)||1e-9;
+  for(var j=0;j<=100;j++){
+    var lx=j/100,s=grainSigma(lx,0.055*state.grain)/maxS;
+    var qx=pad+(w-2*pad)*lx,qy=h-pad-(h-2*pad)*s*0.85;
+    if(j===0)ctx.moveTo(qx,qy);else ctx.lineTo(qx,qy);
+  }
+  ctx.stroke();
+  ctx.fillStyle="#bda98e";ctx.font="12px system-ui";
+  ctx.fillText("曝光 →",w-pad-44,h-8);
+  ctx.fillText("密度/亮度",6,18);
+  ctx.fillStyle="#e8a33d";ctx.fillText("— 特性曲線",pad+6,pad+14);
+  ctx.fillStyle="#d95f43";ctx.fillText("— 顆粒 σ(L)",pad+6,pad+32);
+}
+function render(){
+  var scene=generateScene(W,H);
+  var film=develop(scene,{});
+  var digital=digitalPreview(scene);
+  draw($("cvMain"),state.compare?digital:film,W,H);
+  $("mainCap").textContent=state.compare?"數位原圖（比較中）":"底片合成（響應曲線＋顆粒＋光暈）";
+  draw($("cvSrc"),digital,W,H);
+  drawCurve();
+  $("stShadow").textContent=(grainSigma(0.1)*255).toFixed(1);
+  $("stMid").textContent=(grainSigma(0.3)*255).toFixed(1);
+  $("stHigh").textContent=(grainSigma(0.9)*255).toFixed(1);
+  state.last={scene:scene,film:film,digital:digital};
+}
+function bind(id,key,label,fmt,isInt){
+  var el=$(id);if(!el)return;
+  el.addEventListener("input",function(){
+    state[key]=isInt?parseInt(el.value,10):parseFloat(el.value);
+    $(label).textContent=fmt(state[key]);render();
+  });
+}
+function syncControls(){
+  var map={ev:["ev","vEv",1],gamma:["gamma","vGamma",2],grain:["grain","vGrain",2],
+           gsize:["gsize","vSize",0],halation:["hal","vHal",2]};
+  for(var k in map){
+    var el=$(map[k][0]),lab=$(map[k][1]);
+    if(el)el.value=state[k];
+    if(lab)lab.textContent=Number(state[k]).toFixed(map[k][2]);
+  }
+}
+var rafId=null,lastTs=0;
+function loop(ts){
+  if(!state.anim){rafId=null;return;}
+  if(ts-lastTs>90){lastTs=ts;state.seed=(state.seed+1)%100000;render();}
+  rafId=requestAnimationFrame(loop);
+}
+function init(){
+  bind("ev","ev","vEv",function(v){return v.toFixed(1);});
+  bind("gamma","gamma","vGamma",function(v){return v.toFixed(2);});
+  bind("grain","grain","vGrain",function(v){return v.toFixed(2);});
+  bind("gsize","gsize","vSize",String,true);
+  bind("hal","halation","vHal",function(v){return v.toFixed(2);});
+  var sel=$("stockSel");
+  if(sel)sel.addEventListener("change",function(){
+    state.stock=sel.value;
+    var p=STOCKS[sel.value];
+    if(p){state.grain=p.grain;state.gsize=p.gsize;state.gamma=p.gamma;state.halation=p.halation;state.bw=p.bw;}
+    syncControls();render();
+  });
+  var animBtn=$("animBtn");
+  if(animBtn)animBtn.addEventListener("click",function(){
+    state.anim=!state.anim;
+    animBtn.textContent=state.anim?"⏸ 暫停顆粒":"▶ 顆粒動畫";
+    if(state.anim&&typeof requestAnimationFrame==="function"&&rafId===null)rafId=requestAnimationFrame(loop);
+  });
+  var seedBtn=$("seedBtn");
+  if(seedBtn)seedBtn.addEventListener("click",function(){state.seed=(state.seed+137)%100000;render();});
+  var cmp=$("compareBtn");
+  if(cmp){
+    var on=function(){state.compare=true;render();};
+    var off=function(){state.compare=false;render();};
+    cmp.addEventListener("mousedown",on);cmp.addEventListener("mouseup",off);
+    cmp.addEventListener("mouseleave",off);
+    cmp.addEventListener("touchstart",on);cmp.addEventListener("touchend",off);
+  }
+  render();
+}
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);else init();
+window.__app={responseCurve:responseCurve,grainSigma:grainSigma,applyGrain:applyGrain,
+  applyHalation:applyHalation,generateScene:generateScene,develop:develop,
+  digitalPreview:digitalPreview,gaussianField:gaussianField,boxBlur:boxBlur,
+  STOCKS:STOCKS,state:state,render:render};
+})();
+</script>
+</body>
+</html>
